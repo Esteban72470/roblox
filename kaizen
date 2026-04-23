@@ -1,0 +1,1353 @@
+-- ══════════════════════════════════════════════════════════════
+--  ENEMY MANAGER v2 — Bosses + Kill Aura + Auto Skill
+-- ══════════════════════════════════════════════════════════════
+
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local TweenService      = game:GetService("TweenService")
+local UserInputService  = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui   = LocalPlayer:WaitForChild("PlayerGui")
+
+if PlayerGui:FindFirstChild("EnemyList") then
+    PlayerGui:FindFirstChild("EnemyList"):Destroy()
+end
+
+-- ── Thème ─────────────────────────────────────────────────────
+local Theme = {
+    Background  = Color3.fromRGB(25, 25, 25),
+    Secondary   = Color3.fromRGB(35, 35, 35),
+    Accent      = Color3.fromRGB(220, 50, 50),
+    AccentHover = Color3.fromRGB(255, 70, 70),
+    TextMain    = Color3.fromRGB(240, 240, 240),
+    TextDim     = Color3.fromRGB(160, 160, 160),
+    Stroke      = Color3.fromRGB(45, 45, 45),
+    Input       = Color3.fromRGB(50, 50, 50),
+    Green       = Color3.fromRGB(50, 200, 100),
+    GreenHover  = Color3.fromRGB(70, 230, 120),
+    Gold        = Color3.fromRGB(220, 170, 30),
+    GoldHover   = Color3.fromRGB(255, 200, 50),
+    Purple      = Color3.fromRGB(130, 60, 220),
+    PurpleHover = Color3.fromRGB(160, 90, 255),
+}
+
+-- ── Remotes ───────────────────────────────────────────────────
+local skillRemote  = nil
+local clientRemote = nil
+
+pcall(function()
+    local globalEvents    = ReplicatedStorage:WaitForChild("@rbxts/wcs:source/networking@GlobalEvents", 5)
+    local globalFunctions = ReplicatedStorage:WaitForChild("@rbxts/wcs:source/networking@GlobalFunctions", 5)
+    if globalEvents    then skillRemote  = globalEvents:WaitForChild("requestSkill", 5) end
+    if globalFunctions then clientRemote = globalFunctions:WaitForChild("messageToClient", 5) end
+end)
+
+-- ── Combo / moveset ───────────────────────────────────────────
+local DEFAULT_MOVESET = "Movesets/FightingStyles/Fists"
+local currentMoveset  = DEFAULT_MOVESET
+local comboBuffers    = {}
+local COMBO_DELAY     = 0.2
+
+local function buildComboBuffers(movesetPath)
+    local lenByte = string.char(#movesetPath)
+    local prefix  = lenByte .. "\000\000\000" .. movesetPath
+    comboBuffers = {
+        buffer.fromstring(prefix .. "\001\000\000\000\000"),
+        buffer.fromstring(prefix .. "\000\000\000\000\000"),
+        buffer.fromstring(prefix .. "\001\000\000\000\000"),
+        buffer.fromstring(prefix .. "\000\000\000\000\000"),
+        buffer.fromstring(prefix .. "\001\000\000\000\000"),
+    }
+end
+
+local function buildSkillBuffer(movesetPath, skillName)
+    local fullPath = movesetPath .. "/" .. skillName
+    return buffer.fromstring(
+        string.char(#fullPath) .. "\000\000\000" .. fullPath .. "\001\000\000\000\000"
+    )
+end
+
+local function detectMovesetPath(toolName)
+    local sources = { LocalPlayer:FindFirstChildOfClass("Backpack"), LocalPlayer.Character }
+    for _, src in ipairs(sources) do
+        if src then
+            local tool = src:FindFirstChild(toolName)
+            if tool then
+                local attr = tool:GetAttribute("MovesetPath") or tool:GetAttribute("Moveset")
+                if attr and type(attr) == "string" then return attr end
+                for _, child in ipairs(tool:GetDescendants()) do
+                    if child:IsA("StringValue") then
+                        local n = string.lower(child.Name)
+                        if n == "movesetpath" or n == "moveset" or n == "skillset" then
+                            if child.Value ~= "" then return child.Value end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return DEFAULT_MOVESET
+end
+
+buildComboBuffers(DEFAULT_MOVESET)
+
+-- ══════════════════════════════════════════════════════════════
+--  GUI PRINCIPALE
+-- ══════════════════════════════════════════════════════════════
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "EnemyList"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = PlayerGui
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 310, 0, 520)
+mainFrame.Position = UDim2.new(0.5, -155, 0.5, -260)
+mainFrame.BackgroundColor3 = Theme.Background
+mainFrame.BorderSizePixel = 0
+mainFrame.Parent = screenGui
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 10)
+local mainStroke = Instance.new("UIStroke", mainFrame)
+mainStroke.Color = Theme.Stroke
+mainStroke.Thickness = 1.5
+
+local function animateColor(obj, prop, color)
+    TweenService:Create(
+        obj,
+        TweenInfo.new(0.2, Enum.EasingStyle.Sine, Enum.EasingDirection.Out),
+        { [prop] = color }
+    ):Play()
+end
+
+-- ── Titre & Drag ───────────────────────────────────────────────
+local titleFrame = Instance.new("Frame")
+titleFrame.Size = UDim2.new(1, 0, 0, 40)
+titleFrame.BackgroundColor3 = Theme.Background
+titleFrame.BorderSizePixel = 0
+titleFrame.Parent = mainFrame
+Instance.new("UICorner", titleFrame).CornerRadius = UDim.new(0, 10)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -40, 1, 0)
+title.Position = UDim2.new(0, 15, 0, 0)
+title.BackgroundTransparency = 1
+title.Text = "ENEMY MANAGER v2"
+title.TextColor3 = Theme.TextMain
+title.TextSize = 13
+title.Font = Enum.Font.GothamBlack
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = titleFrame
+
+local sep = Instance.new("Frame")
+sep.Size = UDim2.new(1, 0, 0, 1)
+sep.Position = UDim2.new(0, 0, 1, 0)
+sep.BackgroundColor3 = Theme.Stroke
+sep.BorderSizePixel = 0
+sep.Parent = titleFrame
+
+local dragging, dragInput, dragStart, startPos
+titleFrame.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        dragging  = true
+        dragStart = input.Position
+        startPos  = mainFrame.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then dragging = false end
+        end)
+    end
+end)
+titleFrame.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement
+    or input.UserInputType == Enum.UserInputType.Touch then
+        dragInput = input
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if input == dragInput and dragging then
+        local d = input.Position - dragStart
+        mainFrame.Position = UDim2.new(
+            startPos.X.Scale, startPos.X.Offset + d.X,
+            startPos.Y.Scale, startPos.Y.Offset + d.Y
+        )
+    end
+end)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 30, 0, 30)
+closeBtn.Position = UDim2.new(1, -35, 0, 5)
+closeBtn.BackgroundTransparency = 1
+closeBtn.Text = "✕"
+closeBtn.TextColor3 = Theme.TextDim
+closeBtn.TextSize = 16
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.Parent = titleFrame
+closeBtn.MouseEnter:Connect(function() animateColor(closeBtn, "TextColor3", Theme.Accent) end)
+closeBtn.MouseLeave:Connect(function() animateColor(closeBtn, "TextColor3", Theme.TextDim) end)
+closeBtn.MouseButton1Click:Connect(function() screenGui:Destroy() end)
+
+-- ── Tabs ───────────────────────────────────────────────────────
+local tabFrame = Instance.new("Frame")
+tabFrame.Size = UDim2.new(1, -20, 0, 35)
+tabFrame.Position = UDim2.new(0, 10, 0, 55)
+tabFrame.BackgroundTransparency = 1
+tabFrame.Parent = mainFrame
+
+local TAB_W   = 67
+local TAB_GAP = 4
+
+local function makeTab(text, idx)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, TAB_W, 1, 0)
+    btn.Position = UDim2.new(0, idx * (TAB_W + TAB_GAP), 0, 0)
+    btn.BackgroundColor3 = Theme.Secondary
+    btn.BorderSizePixel = 0
+    btn.Text = text
+    btn.TextColor3 = Theme.TextDim
+    btn.TextSize = 11
+    btn.Font = Enum.Font.GothamBold
+    btn.Parent = tabFrame
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+    return btn
+end
+
+local tabList   = makeTab("Liste",  0)
+local tabFarm   = makeTab("Farm",   1)
+local tabSac    = makeTab("Sac",    2)
+local tabSkills = makeTab("Skills", 3)
+
+-- ── Conteneurs ─────────────────────────────────────────────────
+local function makeContainer()
+    local f = Instance.new("Frame")
+    f.Size = UDim2.new(1, -20, 1, -155)
+    f.Position = UDim2.new(0, 10, 0, 105)
+    f.BackgroundTransparency = 1
+    f.Visible = false
+    f.Parent = mainFrame
+    return f
+end
+
+local listContainer   = makeContainer()
+local farmContainer   = makeContainer()
+local sacContainer    = makeContainer()
+local skillsContainer = makeContainer()
+listContainer.Visible = true
+
+-- ══════════════════════════════════════════════════════════════
+--  TAB LISTE
+-- ══════════════════════════════════════════════════════════════
+local counter = Instance.new("TextLabel")
+counter.Size = UDim2.new(1, 0, 0, 20)
+counter.BackgroundTransparency = 1
+counter.TextColor3 = Theme.TextDim
+counter.TextSize = 12
+counter.Font = Enum.Font.GothamMedium
+counter.TextXAlignment = Enum.TextXAlignment.Left
+counter.Text = "Chargement..."
+counter.Parent = listContainer
+
+local scrollFrame = Instance.new("ScrollingFrame")
+scrollFrame.Size = UDim2.new(1, 0, 1, -25)
+scrollFrame.Position = UDim2.new(0, 0, 0, 25)
+scrollFrame.BackgroundTransparency = 1
+scrollFrame.BorderSizePixel = 0
+scrollFrame.ScrollBarThickness = 3
+scrollFrame.ScrollBarImageColor3 = Theme.Accent
+scrollFrame.Parent = listContainer
+Instance.new("UIListLayout", scrollFrame).Padding = UDim.new(0, 6)
+
+-- ══════════════════════════════════════════════════════════════
+--  TAB FARM
+-- ══════════════════════════════════════════════════════════════
+local hoverHeight = 5
+local isBossMode  = false
+
+local farmLabel = Instance.new("TextLabel")
+farmLabel.Size = UDim2.new(1, 0, 0, 18)
+farmLabel.BackgroundTransparency = 1
+farmLabel.TextColor3 = Theme.TextDim
+farmLabel.TextSize = 11
+farmLabel.Font = Enum.Font.GothamMedium
+farmLabel.TextXAlignment = Enum.TextXAlignment.Left
+farmLabel.Text = "Aucun ennemi sélectionné"
+farmLabel.Parent = farmContainer
+
+local bossModeBtn = Instance.new("TextButton")
+bossModeBtn.Size = UDim2.new(1, 0, 0, 30)
+bossModeBtn.Position = UDim2.new(0, 0, 0, 22)
+bossModeBtn.BackgroundColor3 = Theme.Secondary
+bossModeBtn.BorderSizePixel = 0
+bossModeBtn.Text = "📋 Liste : Ennemis"
+bossModeBtn.TextColor3 = Theme.TextMain
+bossModeBtn.TextSize = 12
+bossModeBtn.Font = Enum.Font.GothamBold
+bossModeBtn.Parent = farmContainer
+Instance.new("UICorner", bossModeBtn).CornerRadius = UDim.new(0, 6)
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(0.48, 0, 0, 32)
+toggleBtn.Position = UDim2.new(0, 0, 0, 58)
+toggleBtn.BackgroundColor3 = Theme.Secondary
+toggleBtn.BorderSizePixel = 0
+toggleBtn.Text = "Auto Kill : OFF"
+toggleBtn.TextColor3 = Theme.TextMain
+toggleBtn.TextSize = 12
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.Parent = farmContainer
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 6)
+
+local auraBtn = Instance.new("TextButton")
+auraBtn.Size = UDim2.new(0.48, 0, 0, 32)
+auraBtn.Position = UDim2.new(0.52, 0, 0, 58)
+auraBtn.BackgroundColor3 = Theme.Secondary
+auraBtn.BorderSizePixel = 0
+auraBtn.Text = "Kill Aura : OFF"
+auraBtn.TextColor3 = Theme.TextMain
+auraBtn.TextSize = 12
+auraBtn.Font = Enum.Font.GothamBold
+auraBtn.Parent = farmContainer
+Instance.new("UICorner", auraBtn).CornerRadius = UDim.new(0, 6)
+
+-- Settings
+local settingsBox = Instance.new("Frame")
+settingsBox.Size = UDim2.new(1, 0, 0, 70)
+settingsBox.Position = UDim2.new(0, 0, 0, 98)
+settingsBox.BackgroundColor3 = Theme.Secondary
+settingsBox.BorderSizePixel = 0
+settingsBox.Parent = farmContainer
+Instance.new("UICorner", settingsBox).CornerRadius = UDim.new(0, 6)
+Instance.new("UIStroke", settingsBox).Color = Theme.Stroke
+
+local settingsTitle = Instance.new("TextLabel")
+settingsTitle.Size = UDim2.new(1, -10, 0, 18)
+settingsTitle.Position = UDim2.new(0, 10, 0, 4)
+settingsTitle.BackgroundTransparency = 1
+settingsTitle.TextColor3 = Theme.TextDim
+settingsTitle.TextSize = 10
+settingsTitle.Font = Enum.Font.GothamBold
+settingsTitle.TextXAlignment = Enum.TextXAlignment.Left
+settingsTitle.Text = "SETTINGS"
+settingsTitle.Parent = settingsBox
+
+local function makeSpinner(parent, labelText, defaultVal, minVal, maxVal, yPos)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -16, 0, 24)
+    row.Position = UDim2.new(0, 8, 0, yPos)
+    row.BackgroundTransparency = 1
+    row.Parent = parent
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0.58, 0, 1, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.TextColor3 = Theme.TextMain
+    lbl.TextSize = 11
+    lbl.Font = Enum.Font.GothamMedium
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Text = labelText
+    lbl.Parent = row
+
+    local minus = Instance.new("TextButton")
+    minus.Size = UDim2.new(0, 22, 0, 22)
+    minus.Position = UDim2.new(0.58, 0, 0, 1)
+    minus.BackgroundColor3 = Theme.Input
+    minus.BorderSizePixel = 0
+    minus.Text = "−"
+    minus.TextColor3 = Theme.TextMain
+    minus.TextSize = 14
+    minus.Font = Enum.Font.GothamBold
+    minus.Parent = row
+    Instance.new("UICorner", minus).CornerRadius = UDim.new(0, 4)
+
+    local valLbl = Instance.new("TextLabel")
+    valLbl.Size = UDim2.new(0, 32, 0, 22)
+    valLbl.Position = UDim2.new(0.58, 26, 0, 1)
+    valLbl.BackgroundColor3 = Theme.Input
+    valLbl.BorderSizePixel = 0
+    valLbl.Text = tostring(defaultVal)
+    valLbl.TextColor3 = Theme.TextMain
+    valLbl.TextSize = 12
+    valLbl.Font = Enum.Font.GothamBold
+    valLbl.Parent = row
+    Instance.new("UICorner", valLbl).CornerRadius = UDim.new(0, 4)
+
+    local plus = Instance.new("TextButton")
+    plus.Size = UDim2.new(0, 22, 0, 22)
+    plus.Position = UDim2.new(0.58, 62, 0, 1)
+    plus.BackgroundColor3 = Theme.Input
+    plus.BorderSizePixel = 0
+    plus.Text = "+"
+    plus.TextColor3 = Theme.TextMain
+    plus.TextSize = 14
+    plus.Font = Enum.Font.GothamBold
+    plus.Parent = row
+    Instance.new("UICorner", plus).CornerRadius = UDim.new(0, 4)
+
+    local current = defaultVal
+    minus.MouseButton1Click:Connect(function()
+        current = math.max(minVal, current - 1)
+        valLbl.Text = tostring(current)
+    end)
+    plus.MouseButton1Click:Connect(function()
+        current = math.min(maxVal, current + 1)
+        valLbl.Text = tostring(current)
+    end)
+    return function() return current end
+end
+
+local getHoverHeight = makeSpinner(settingsBox, "Hauteur au-dessus mob", 5, 0, 50, 24)
+local getAuraRadius  = makeSpinner(settingsBox, "Rayon Kill Aura", 20, 5, 200, 48)
+
+local farmScroll = Instance.new("ScrollingFrame")
+farmScroll.Size = UDim2.new(1, 0, 1, -178)
+farmScroll.Position = UDim2.new(0, 0, 0, 175)
+farmScroll.BackgroundTransparency = 1
+farmScroll.BorderSizePixel = 0
+farmScroll.ScrollBarThickness = 3
+farmScroll.ScrollBarImageColor3 = Theme.Accent
+farmScroll.Parent = farmContainer
+Instance.new("UIListLayout", farmScroll).Padding = UDim.new(0, 5)
+
+local bossScroll = Instance.new("ScrollingFrame")
+bossScroll.Size = UDim2.new(1, 0, 1, -178)
+bossScroll.Position = UDim2.new(0, 0, 0, 175)
+bossScroll.BackgroundTransparency = 1
+bossScroll.BorderSizePixel = 0
+bossScroll.ScrollBarThickness = 3
+bossScroll.ScrollBarImageColor3 = Theme.Gold
+bossScroll.Visible = false
+bossScroll.Parent = farmContainer
+Instance.new("UIListLayout", bossScroll).Padding = UDim.new(0, 5)
+
+-- ══════════════════════════════════════════════════════════════
+--  TAB SAC À DOS
+-- ══════════════════════════════════════════════════════════════
+local sacLabel = Instance.new("TextLabel")
+sacLabel.Size = UDim2.new(1, 0, 0, 20)
+sacLabel.BackgroundTransparency = 1
+sacLabel.TextColor3 = Theme.TextDim
+sacLabel.TextSize = 12
+sacLabel.Font = Enum.Font.GothamMedium
+sacLabel.TextXAlignment = Enum.TextXAlignment.Left
+sacLabel.Text = "Aucun outil sélectionné"
+sacLabel.Parent = sacContainer
+
+local autoEquipBtn = Instance.new("TextButton")
+autoEquipBtn.Size = UDim2.new(1, 0, 0, 36)
+autoEquipBtn.Position = UDim2.new(0, 0, 0, 25)
+autoEquipBtn.BackgroundColor3 = Theme.Secondary
+autoEquipBtn.BorderSizePixel = 0
+autoEquipBtn.Text = "Auto Equip : OFF"
+autoEquipBtn.TextColor3 = Theme.TextMain
+autoEquipBtn.TextSize = 13
+autoEquipBtn.Font = Enum.Font.GothamBold
+autoEquipBtn.Parent = sacContainer
+Instance.new("UICorner", autoEquipBtn).CornerRadius = UDim.new(0, 6)
+
+local hitboxBtn = Instance.new("TextButton")
+hitboxBtn.Size = UDim2.new(1, 0, 0, 32)
+hitboxBtn.Position = UDim2.new(0, 0, 0, 68)
+hitboxBtn.BackgroundColor3 = Theme.Secondary
+hitboxBtn.BorderSizePixel = 0
+hitboxBtn.Text = "Hitbox Visible : OFF"
+hitboxBtn.TextColor3 = Theme.TextMain
+hitboxBtn.TextSize = 12
+hitboxBtn.Font = Enum.Font.GothamBold
+hitboxBtn.Parent = sacContainer
+Instance.new("UICorner", hitboxBtn).CornerRadius = UDim.new(0, 6)
+
+local sacInfoBox = Instance.new("Frame")
+sacInfoBox.Size = UDim2.new(1, 0, 0, 38)
+sacInfoBox.Position = UDim2.new(0, 0, 0, 108)
+sacInfoBox.BackgroundColor3 = Theme.Secondary
+sacInfoBox.BorderSizePixel = 0
+sacInfoBox.Parent = sacContainer
+Instance.new("UICorner", sacInfoBox).CornerRadius = UDim.new(0, 6)
+Instance.new("UIStroke", sacInfoBox).Color = Theme.Stroke
+
+local sacInfoLabel = Instance.new("TextLabel")
+sacInfoLabel.Size = UDim2.new(1, -10, 1, 0)
+sacInfoLabel.Position = UDim2.new(0, 10, 0, 0)
+sacInfoLabel.BackgroundTransparency = 1
+sacInfoLabel.TextColor3 = Theme.TextDim
+sacInfoLabel.TextSize = 10
+sacInfoLabel.Font = Enum.Font.GothamMedium
+sacInfoLabel.TextXAlignment = Enum.TextXAlignment.Left
+sacInfoLabel.TextWrapped = true
+sacInfoLabel.Text = "Selectionne un outil puis active Auto Equip."
+sacInfoLabel.Parent = sacInfoBox
+
+local sacCounter = Instance.new("TextLabel")
+sacCounter.Size = UDim2.new(1, 0, 0, 16)
+sacCounter.Position = UDim2.new(0, 0, 0, 153)
+sacCounter.BackgroundTransparency = 1
+sacCounter.TextColor3 = Theme.TextDim
+sacCounter.TextSize = 10
+sacCounter.Font = Enum.Font.GothamMedium
+sacCounter.TextXAlignment = Enum.TextXAlignment.Left
+sacCounter.Text = "Chargement..."
+sacCounter.Parent = sacContainer
+
+local sacScroll = Instance.new("ScrollingFrame")
+sacScroll.Size = UDim2.new(1, 0, 1, -172)
+sacScroll.Position = UDim2.new(0, 0, 0, 170)
+sacScroll.BackgroundTransparency = 1
+sacScroll.BorderSizePixel = 0
+sacScroll.ScrollBarThickness = 3
+sacScroll.ScrollBarImageColor3 = Theme.Accent
+sacScroll.Parent = sacContainer
+Instance.new("UIListLayout", sacScroll).Padding = UDim.new(0, 6)
+
+-- ══════════════════════════════════════════════════════════════
+--  TAB SKILLS — Touches Z X C V R sélectionnables
+-- ══════════════════════════════════════════════════════════════
+-- Chaque slot correspond à une touche du jeu (position dans le container HUD)
+-- Le nom du skill est lu dynamiquement depuis le HUD au moment du fire
+
+local KEY_SLOTS = {
+    { key = "Z", index = 1 },
+    { key = "X", index = 2 },
+    { key = "C", index = 3 },
+    { key = "V", index = 4 },
+    { key = "R", index = 5 },
+}
+-- enabled[i] = true/false selon la sélection du joueur
+local slotEnabled = { false, false, false, false, false }
+
+-- Lit le nom du skill à la position idx dans le HUD
+local function getSkillNameAtIndex(idx)
+    local ok, name = pcall(function()
+        local container = PlayerGui
+            :WaitForChild("HUD", 2)
+            :WaitForChild("HUDContainer", 2)
+            .Right
+            .ActiveMovesetDisplay
+            .SkillsContainer
+            .Container
+        -- Trie les enfants par LayoutOrder pour respecter l'ordre Z/X/C/V/R
+        local children = container:GetChildren()
+        table.sort(children, function(a, b)
+            return (a.LayoutOrder or 0) < (b.LayoutOrder or 0)
+        end)
+        return children[idx].Container.Display.Name.DisplayLabel.Text
+    end)
+    return (ok and name ~= "") and name or nil
+end
+
+-- ─ En-tête Skills
+local skillMovesetLabel = Instance.new("TextLabel")
+skillMovesetLabel.Size = UDim2.new(1, 0, 0, 16)
+skillMovesetLabel.BackgroundTransparency = 1
+skillMovesetLabel.TextColor3 = Theme.TextDim
+skillMovesetLabel.TextSize = 10
+skillMovesetLabel.Font = Enum.Font.GothamMedium
+skillMovesetLabel.TextXAlignment = Enum.TextXAlignment.Left
+skillMovesetLabel.Text = "Moveset : Fists"
+skillMovesetLabel.Parent = skillsContainer
+
+-- ─ Bouton Auto Skill ON/OFF
+local autoSkillBtn = Instance.new("TextButton")
+autoSkillBtn.Size = UDim2.new(1, 0, 0, 36)
+autoSkillBtn.Position = UDim2.new(0, 0, 0, 20)
+autoSkillBtn.BackgroundColor3 = Theme.Secondary
+autoSkillBtn.BorderSizePixel = 0
+autoSkillBtn.Text = "Auto Skill : OFF"
+autoSkillBtn.TextColor3 = Theme.TextMain
+autoSkillBtn.TextSize = 13
+autoSkillBtn.Font = Enum.Font.GothamBold
+autoSkillBtn.Parent = skillsContainer
+Instance.new("UICorner", autoSkillBtn).CornerRadius = UDim.new(0, 6)
+
+-- ─ Spinner délai
+local skillDelayBox = Instance.new("Frame")
+skillDelayBox.Size = UDim2.new(1, 0, 0, 36)
+skillDelayBox.Position = UDim2.new(0, 0, 0, 63)
+skillDelayBox.BackgroundColor3 = Theme.Secondary
+skillDelayBox.BorderSizePixel = 0
+skillDelayBox.Parent = skillsContainer
+Instance.new("UICorner", skillDelayBox).CornerRadius = UDim.new(0, 6)
+Instance.new("UIStroke", skillDelayBox).Color = Theme.Stroke
+local getSkillDelay = makeSpinner(skillDelayBox, "Délai entre skills (×0.1s)", 3, 1, 50, 6)
+
+-- ─ Séparateur label
+local skillSepLabel = Instance.new("TextLabel")
+skillSepLabel.Size = UDim2.new(1, 0, 0, 14)
+skillSepLabel.Position = UDim2.new(0, 0, 0, 106)
+skillSepLabel.BackgroundTransparency = 1
+skillSepLabel.TextColor3 = Theme.TextDim
+skillSepLabel.TextSize = 10
+skillSepLabel.Font = Enum.Font.GothamBold
+skillSepLabel.TextXAlignment = Enum.TextXAlignment.Left
+skillSepLabel.Text = "SÉLECTIONNE LES TOUCHES À UTILISER"
+skillSepLabel.Parent = skillsContainer
+
+-- ─ Grille 5 boutons (Z X C V R) — 2 colonnes sur 3 lignes
+local slotButtons = {}  -- référence aux boutons pour update couleur
+
+local SLOT_COLORS = {
+    on  = Theme.Purple,
+    off = Theme.Secondary,
+}
+
+local slotGrid = Instance.new("Frame")
+slotGrid.Size = UDim2.new(1, 0, 0, 160)
+slotGrid.Position = UDim2.new(0, 0, 0, 124)
+slotGrid.BackgroundTransparency = 1
+slotGrid.Parent = skillsContainer
+
+-- Disposition: 2 colonnes, 3 lignes (la 3e ligne = R seul centré)
+local COL_W   = 0.47
+local COL_GAP = 0.06
+local ROW_H   = 48
+local layout  = {
+    { slot = 1, col = 0 }, { slot = 2, col = 1 },
+    { slot = 3, col = 0 }, { slot = 4, col = 1 },
+    { slot = 5, col = 0 },   -- R seul, pleine largeur
+}
+
+for i, info in ipairs(layout) do
+    local slot = KEY_SLOTS[info.slot]
+    local row  = math.floor((i - 1) / 2)
+    local isR  = (info.slot == 5)
+
+    local btn = Instance.new("TextButton")
+    if isR then
+        btn.Size     = UDim2.new(1, 0, 0, 40)
+        btn.Position = UDim2.new(0, 0, 0, row * ROW_H + 4)
+    else
+        btn.Size     = UDim2.new(COL_W, 0, 0, 40)
+        btn.Position = UDim2.new(info.col * (COL_W + COL_GAP), 0, 0, row * ROW_H + 4)
+    end
+
+    btn.BackgroundColor3 = SLOT_COLORS.off
+    btn.BorderSizePixel  = 0
+    btn.Parent = slotGrid
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+
+    -- Touche (grande)
+    local keyLbl = Instance.new("TextLabel")
+    keyLbl.Size = UDim2.new(1, 0, 0, 22)
+    keyLbl.Position = UDim2.new(0, 0, 0, 2)
+    keyLbl.BackgroundTransparency = 1
+    keyLbl.TextColor3 = Theme.TextMain
+    keyLbl.TextSize = 18
+    keyLbl.Font = Enum.Font.GothamBlack
+    keyLbl.Text = slot.key
+    keyLbl.Parent = btn
+
+    -- Nom du skill (petit, en bas)
+    local nameLbl = Instance.new("TextLabel")
+    nameLbl.Size = UDim2.new(1, -6, 0, 14)
+    nameLbl.Position = UDim2.new(0, 3, 1, -16)
+    nameLbl.BackgroundTransparency = 1
+    nameLbl.TextColor3 = Theme.TextDim
+    nameLbl.TextSize = 9
+    nameLbl.Font = Enum.Font.GothamMedium
+    nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    nameLbl.Text = "—"
+    nameLbl.Parent = btn
+
+    slotButtons[info.slot] = { btn = btn, nameLbl = nameLbl }
+
+    local slotIdx = info.slot
+    btn.MouseButton1Click:Connect(function()
+        slotEnabled[slotIdx] = not slotEnabled[slotIdx]
+        local on = slotEnabled[slotIdx]
+        animateColor(btn, "BackgroundColor3", on and SLOT_COLORS.on or SLOT_COLORS.off)
+        keyLbl.TextColor3 = on and Theme.TextMain or Theme.TextDim
+    end)
+    btn.MouseEnter:Connect(function()
+        if not slotEnabled[slotIdx] then animateColor(btn, "BackgroundColor3", Theme.Input) end
+    end)
+    btn.MouseLeave:Connect(function()
+        animateColor(btn, "BackgroundColor3", slotEnabled[slotIdx] and SLOT_COLORS.on or SLOT_COLORS.off)
+    end)
+end
+
+-- Met à jour les labels de nom en lisant le HUD (appelé à l'ouverture du tab)
+local function refreshSkillLabels()
+    for i, data in ipairs(slotButtons) do
+        local name = getSkillNameAtIndex(i)
+        data.nameLbl.Text = name or "—"
+    end
+    local shortPath = currentMoveset:match("([^/]+)$") or currentMoveset
+    skillMovesetLabel.Text = "Moveset : " .. shortPath
+end
+
+-- ── Logique Auto Skill ─────────────────────────────────────────
+local autoSkillEnabled    = false
+local autoSkillConnection = nil
+local skillCycleQueue     = {}   -- liste des slots actifs à cycler
+local skillQueueIndex     = 0
+
+local function stopAutoSkill()
+    if autoSkillConnection then autoSkillConnection:Disconnect(); autoSkillConnection = nil end
+end
+
+local function buildSkillQueue()
+    skillCycleQueue = {}
+    for i = 1, #KEY_SLOTS do
+        if slotEnabled[i] then table.insert(skillCycleQueue, i) end
+    end
+    skillQueueIndex = 0
+end
+
+local function startAutoSkill()
+    stopAutoSkill()
+    if not autoSkillEnabled then return end
+
+    local skillTimer = 0
+    autoSkillConnection = RunService.Heartbeat:Connect(function(dt)
+        skillTimer = skillTimer + dt
+        local delay = getSkillDelay() * 0.1
+        if skillTimer < delay then return end
+        skillTimer = 0
+
+        -- Reconstruit la file à chaque cycle pour prendre en compte les changements
+        buildSkillQueue()
+        if #skillCycleQueue == 0 then return end
+
+        skillQueueIndex = (skillQueueIndex % #skillCycleQueue) + 1
+        local slotIdx   = skillCycleQueue[skillQueueIndex]
+        local skillName = getSkillNameAtIndex(slotIdx)
+
+        if skillName and skillRemote then
+            local buf = buildSkillBuffer(currentMoveset, skillName)
+            pcall(function()
+                skillRemote:FireServer({ buffer = buf, blobs = {} })
+            end)
+        end
+    end)
+end
+
+autoSkillBtn.MouseButton1Click:Connect(function()
+    autoSkillEnabled = not autoSkillEnabled
+    if autoSkillEnabled then
+        animateColor(autoSkillBtn, "BackgroundColor3", Theme.Purple)
+        autoSkillBtn.Text = "Auto Skill : ON"
+        startAutoSkill()
+    else
+        animateColor(autoSkillBtn, "BackgroundColor3", Theme.Secondary)
+        autoSkillBtn.Text = "Auto Skill : OFF"
+        stopAutoSkill()
+    end
+end)
+autoSkillBtn.MouseEnter:Connect(function()
+    animateColor(autoSkillBtn, "BackgroundColor3", autoSkillEnabled and Theme.PurpleHover or Theme.Input)
+end)
+autoSkillBtn.MouseLeave:Connect(function()
+    animateColor(autoSkillBtn, "BackgroundColor3", autoSkillEnabled and Theme.Purple or Theme.Secondary)
+end)
+
+-- ══════════════════════════════════════════════════════════════
+--  LOGIQUE AUTO EQUIP
+-- ══════════════════════════════════════════════════════════════
+local autoEquipEnabled    = false
+local selectedToolName    = nil
+local autoEquipConnection = nil
+
+local function stopAutoEquip()
+    if autoEquipConnection then autoEquipConnection:Disconnect(); autoEquipConnection = nil end
+end
+
+local function startAutoEquip()
+    stopAutoEquip()
+    if not selectedToolName or not autoEquipEnabled then return end
+    autoEquipConnection = RunService.Heartbeat:Connect(function()
+        local char     = LocalPlayer.Character
+        local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+        if not char or not backpack then return end
+        local hum = char:FindFirstChildWhichIsA("Humanoid")
+        if not hum or hum.Health <= 0 then return end
+        if char:FindFirstChild(selectedToolName) then return end
+        local tool = backpack:FindFirstChild(selectedToolName)
+        if tool and tool:IsA("Tool") then hum:EquipTool(tool) end
+    end)
+end
+
+autoEquipBtn.MouseButton1Click:Connect(function()
+    autoEquipEnabled = not autoEquipEnabled
+    if autoEquipEnabled then
+        animateColor(autoEquipBtn, "BackgroundColor3", Theme.Green)
+        autoEquipBtn.Text = "Auto Equip : ON"
+        startAutoEquip()
+    else
+        animateColor(autoEquipBtn, "BackgroundColor3", Theme.Secondary)
+        autoEquipBtn.Text = "Auto Equip : OFF"
+        stopAutoEquip()
+    end
+end)
+autoEquipBtn.MouseEnter:Connect(function()
+    animateColor(autoEquipBtn, "BackgroundColor3", autoEquipEnabled and Theme.GreenHover or Theme.Input)
+end)
+autoEquipBtn.MouseLeave:Connect(function()
+    animateColor(autoEquipBtn, "BackgroundColor3", autoEquipEnabled and Theme.Green or Theme.Secondary)
+end)
+
+-- ── Sac : sélection outil ─────────────────────────────────────
+local selectedSacBtn = nil
+local function selectSacItem(btn, toolName)
+    if selectedSacBtn then animateColor(selectedSacBtn, "BackgroundColor3", Theme.Secondary) end
+    selectedSacBtn   = btn
+    animateColor(btn, "BackgroundColor3", Theme.Accent)
+    selectedToolName = toolName
+    local detected = detectMovesetPath(toolName)
+    if detected ~= currentMoveset then
+        currentMoveset = detected
+        buildComboBuffers(currentMoveset)
+    end
+    local shortPath = currentMoveset:match("([^/]+)$") or currentMoveset
+    sacLabel.Text     = "Selectionne : " .. toolName
+    sacInfoLabel.Text = "\"" .. toolName .. "\"\nMoveset : " .. shortPath
+    skillMovesetLabel.Text = "Moveset : " .. shortPath
+    if autoEquipEnabled then startAutoEquip() end
+end
+
+local function loadBackpack()
+    for _, c in ipairs(sacScroll:GetChildren()) do
+        if c:IsA("Frame") then c:Destroy() end
+    end
+    selectedSacBtn = nil
+    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+    local char     = LocalPlayer.Character
+    local tools, seen = {}, {}
+    if backpack then
+        for _, obj in ipairs(backpack:GetChildren()) do
+            if obj:IsA("Tool") and not seen[obj.Name] then seen[obj.Name] = true; table.insert(tools, obj.Name) end
+        end
+    end
+    if char then
+        for _, obj in ipairs(char:GetChildren()) do
+            if obj:IsA("Tool") and not seen[obj.Name] then seen[obj.Name] = true; table.insert(tools, obj.Name) end
+        end
+    end
+    table.sort(tools)
+    local count = #tools
+    sacCounter.Text = count .. " outil(s) trouve(s)"
+    if count == 0 then
+        local empty = Instance.new("TextLabel")
+        empty.Size = UDim2.new(1, 0, 0, 36); empty.BackgroundTransparency = 1
+        empty.TextColor3 = Theme.TextDim; empty.TextSize = 12; empty.Font = Enum.Font.GothamMedium
+        empty.Text = "Sac a dos vide"; empty.Parent = sacScroll
+        sacScroll.CanvasSize = UDim2.new(0, 0, 0, 36); return
+    end
+    for _, toolName in ipairs(tools) do
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, 0, 0, 34); row.BackgroundTransparency = 1; row.Parent = sacScroll
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(1, -62, 1, 0); btn.BackgroundColor3 = Theme.Secondary
+        btn.BorderSizePixel = 0; btn.TextXAlignment = Enum.TextXAlignment.Left
+        btn.Font = Enum.Font.GothamMedium; btn.TextSize = 12; btn.TextColor3 = Theme.TextMain
+        btn.Text = "  " .. toolName; btn.TextTruncate = Enum.TextTruncate.AtEnd; btn.Parent = row
+        Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+        local equipNowBtn = Instance.new("TextButton")
+        equipNowBtn.Size = UDim2.new(0, 54, 1, 0); equipNowBtn.Position = UDim2.new(1, -54, 0, 0)
+        equipNowBtn.BackgroundColor3 = Theme.Green; equipNowBtn.BorderSizePixel = 0
+        equipNowBtn.Text = "Equip"; equipNowBtn.TextColor3 = Theme.TextMain
+        equipNowBtn.TextSize = 11; equipNowBtn.Font = Enum.Font.GothamBold; equipNowBtn.Parent = row
+        Instance.new("UICorner", equipNowBtn).CornerRadius = UDim.new(0, 6)
+        btn.MouseButton1Click:Connect(function() selectSacItem(btn, toolName) end)
+        btn.MouseEnter:Connect(function() if selectedSacBtn ~= btn then animateColor(btn, "BackgroundColor3", Theme.Input) end end)
+        btn.MouseLeave:Connect(function() if selectedSacBtn ~= btn then animateColor(btn, "BackgroundColor3", Theme.Secondary) end end)
+        equipNowBtn.MouseButton1Click:Connect(function()
+            selectSacItem(btn, toolName)
+            local char2 = LocalPlayer.Character
+            local hum2  = char2 and char2:FindFirstChildWhichIsA("Humanoid")
+            local bp2   = LocalPlayer:FindFirstChildOfClass("Backpack")
+            if hum2 and bp2 then
+                local tool2 = bp2:FindFirstChild(toolName)
+                if tool2 and tool2:IsA("Tool") then hum2:EquipTool(tool2) end
+            end
+        end)
+        equipNowBtn.MouseEnter:Connect(function() animateColor(equipNowBtn, "BackgroundColor3", Theme.GreenHover) end)
+        equipNowBtn.MouseLeave:Connect(function() animateColor(equipNowBtn, "BackgroundColor3", Theme.Green) end)
+    end
+    sacScroll.CanvasSize = UDim2.new(0, 0, 0, count * 40)
+end
+
+-- ══════════════════════════════════════════════════════════════
+--  LOGIQUE HITBOX VISUALIZER
+-- ══════════════════════════════════════════════════════════════
+local hitboxVisible = false
+local debugBoxes    = {}
+
+local cmdrClient   = ReplicatedStorage:FindFirstChild("CmdrClient")
+local cmdrEvent    = cmdrClient and cmdrClient:FindFirstChild("CmdrEvent")
+local cmdrFunction = cmdrClient and cmdrClient:FindFirstChild("CmdrFunction")
+
+local function fireShowHitbox(state)
+    local stateStr = state and "true" or "false"
+    if cmdrEvent    then pcall(function() cmdrEvent:FireServer("show hitbox " .. stateStr) end) end
+    if cmdrFunction then pcall(function() cmdrFunction:InvokeServer("show hitbox " .. stateStr) end) end
+end
+
+local function addVisual(part)
+    if not part or not part:IsA("BasePart") then return end
+    if debugBoxes[part] then return end
+    local hl = Instance.new("Highlight")
+    hl.FillColor = Color3.fromRGB(255, 60, 60); hl.OutlineColor = Color3.fromRGB(255, 180, 180)
+    hl.FillTransparency = 0.35; hl.OutlineTransparency = 0; hl.Adornee = part; hl.Parent = part
+    local sb = Instance.new("SelectionBox")
+    sb.Color3 = Color3.fromRGB(255, 60, 60); sb.SurfaceColor3 = Color3.fromRGB(255, 60, 60)
+    sb.SurfaceTransparency = 0.5; sb.LineThickness = 0.05; sb.Adornee = part; sb.Parent = workspace
+    debugBoxes[part] = { hl = hl, sb = sb }
+end
+
+local function clearAllVisuals()
+    for part, v in pairs(debugBoxes) do
+        pcall(function() v.hl:Destroy() end); pcall(function() v.sb:Destroy() end)
+        debugBoxes[part] = nil
+    end
+end
+
+local function scanHitboxParts()
+    local found = 0
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if obj:IsA("BasePart") and obj.Transparency >= 0.9 and obj:FindFirstChildWhichIsA("Configuration") then
+            addVisual(obj); found = found + 1
+        end
+    end
+    workspace.DescendantAdded:Connect(function(obj)
+        if not hitboxVisible then return end
+        if obj:IsA("BasePart") and obj.Transparency >= 0.9 then
+            task.wait()
+            if obj:FindFirstChildWhichIsA("Configuration") then addVisual(obj) end
+        end
+    end)
+    return found
+end
+
+hitboxBtn.MouseButton1Click:Connect(function()
+    hitboxVisible = not hitboxVisible
+    if hitboxVisible then
+        animateColor(hitboxBtn, "BackgroundColor3", Theme.Accent)
+        fireShowHitbox(true)
+        local n = scanHitboxParts()
+        hitboxBtn.Text = "Hitbox Visible : ON (" .. n .. ")"
+        task.spawn(function()
+            while hitboxVisible do
+                task.wait(0.3)
+                if hitboxVisible then
+                    local count = 0
+                    for _ in pairs(debugBoxes) do count = count + 1 end
+                    hitboxBtn.Text = "Hitbox Visible : ON (" .. count .. ")"
+                end
+            end
+        end)
+    else
+        fireShowHitbox(false); clearAllVisuals()
+        animateColor(hitboxBtn, "BackgroundColor3", Theme.Secondary)
+        hitboxBtn.Text = "Hitbox Visible : OFF"
+    end
+end)
+hitboxBtn.MouseEnter:Connect(function()
+    animateColor(hitboxBtn, "BackgroundColor3", hitboxVisible and Theme.AccentHover or Theme.Input)
+end)
+hitboxBtn.MouseLeave:Connect(function()
+    animateColor(hitboxBtn, "BackgroundColor3", hitboxVisible and Theme.Accent or Theme.Secondary)
+end)
+
+-- ══════════════════════════════════════════════════════════════
+--  LOGIQUE KILL AURA
+-- ══════════════════════════════════════════════════════════════
+local auraEnabled    = false
+local auraConnection = nil
+
+local function stopAura()
+    if auraConnection then auraConnection:Disconnect(); auraConnection = nil end
+end
+
+local function startAura()
+    stopAura()
+    if not auraEnabled then return end
+    local auraTimer    = 0
+    local auraComboIdx = 0
+    auraConnection = RunService.Heartbeat:Connect(function(dt)
+        auraTimer = auraTimer + dt
+        if auraTimer < COMBO_DELAY then return end
+        auraTimer = 0
+
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not root then return end
+
+        local radius  = getAuraRadius()
+        local enemies = workspace:FindFirstChild("Enemies")
+        if not enemies then return end
+
+        local targets = {}
+        local function scanFolder(folder)
+            if not folder then return end
+            for _, obj in ipairs(folder:GetChildren()) do
+                if obj:IsA("Model") then
+                    local hum  = obj:FindFirstChildWhichIsA("Humanoid")
+                    local part = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
+                    if hum and hum.Health > 0 and part then
+                        if (root.Position - part.Position).Magnitude <= radius then
+                            table.insert(targets, { hum = hum, part = part })
+                        end
+                    end
+                end
+            end
+        end
+        scanFolder(enemies)
+        scanFolder(enemies:FindFirstChild("Bosses"))
+
+        if #targets == 0 then return end
+
+        auraComboIdx = (auraComboIdx % #comboBuffers) + 1
+        local savedCFrame = root.CFrame
+
+        for _, t in ipairs(targets) do
+            root.CFrame = CFrame.new(t.part.Position + Vector3.new(0, 0.5, 0))
+                        * CFrame.Angles(math.rad(-90), 0, 0)
+            if skillRemote then
+                pcall(function()
+                    skillRemote:FireServer({ buffer = comboBuffers[auraComboIdx], blobs = {} })
+                end)
+            end
+            pcall(function() t.hum.Health = 0 end)
+        end
+
+        task.delay(0.04, function()
+            local char2 = LocalPlayer.Character
+            local root2 = char2 and char2:FindFirstChild("HumanoidRootPart")
+            if root2 then root2.CFrame = savedCFrame end
+        end)
+    end)
+end
+
+auraBtn.MouseButton1Click:Connect(function()
+    auraEnabled = not auraEnabled
+    if auraEnabled then
+        animateColor(auraBtn, "BackgroundColor3", Theme.Gold)
+        auraBtn.Text = "Kill Aura : ON"
+        startAura()
+    else
+        animateColor(auraBtn, "BackgroundColor3", Theme.Secondary)
+        auraBtn.Text = "Kill Aura : OFF"
+        stopAura()
+    end
+end)
+auraBtn.MouseEnter:Connect(function()
+    animateColor(auraBtn, "BackgroundColor3", auraEnabled and Theme.GoldHover or Theme.Input)
+end)
+auraBtn.MouseLeave:Connect(function()
+    animateColor(auraBtn, "BackgroundColor3", auraEnabled and Theme.Gold or Theme.Secondary)
+end)
+
+-- ══════════════════════════════════════════════════════════════
+--  LOGIQUE FARM / AUTO KILL
+-- ══════════════════════════════════════════════════════════════
+local autoKillEnabled = false
+local selectedName    = nil
+local selectedModel   = nil
+local farmConnection  = nil
+local waitingRespawn  = false
+
+local function getEnemyName(model)
+    for _, obj in ipairs(model:GetDescendants()) do
+        if string.lower(obj.Name) == "name" then
+            if obj:IsA("TextLabel") and obj.Text ~= "" then return obj.Text end
+            if obj:IsA("StringValue") and obj.Value ~= "" then return obj.Value end
+        end
+    end
+    local hum = model:FindFirstChildWhichIsA("Humanoid")
+    if hum and hum.DisplayName ~= "" then return hum.DisplayName end
+    return nil
+end
+
+local function findFirstAliveByNameInFolder(targetName, folder)
+    if not folder then return nil end
+    for _, obj in ipairs(folder:GetChildren()) do
+        if obj:IsA("Model") and getEnemyName(obj) == targetName then
+            local hum = obj:FindFirstChildWhichIsA("Humanoid")
+            if hum and hum.Health > 0 and obj.Parent then return obj end
+        end
+    end
+    return nil
+end
+
+local function findFirstAliveByName(targetName)
+    local enemies = workspace:FindFirstChild("Enemies")
+    if not enemies then return nil end
+    local found = findFirstAliveByNameInFolder(targetName, enemies)
+    if found then return found end
+    return findFirstAliveByNameInFolder(targetName, enemies:FindFirstChild("Bosses"))
+end
+
+local function findRespawnedModel(targetName)
+    local enemies = workspace:FindFirstChild("Enemies")
+    if not enemies then return nil end
+    for _, folder in ipairs({ enemies, enemies:FindFirstChild("Bosses") }) do
+        if folder then
+            for _, obj in ipairs(folder:GetChildren()) do
+                if obj:IsA("Model") and obj ~= selectedModel and getEnemyName(obj) == targetName then
+                    local hum = obj:FindFirstChildWhichIsA("Humanoid")
+                    if hum and hum.Health > 0 and obj.Parent then return obj end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function stopFarm()
+    if farmConnection then farmConnection:Disconnect(); farmConnection = nil end
+    waitingRespawn = false
+end
+
+local function startFarm()
+    stopFarm()
+    if not selectedName or not autoKillEnabled then return end
+    local skillTimer  = 0
+    local comboIndex  = 0
+    local isAttacking = false
+    farmConnection = RunService.Heartbeat:Connect(function(dt)
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not root then return end
+
+        if not selectedModel or not selectedModel.Parent then
+            if not waitingRespawn then
+                waitingRespawn = true
+                farmLabel.Text = "En attente du respawn..."
+            end
+            local respawned = findRespawnedModel(selectedName)
+            if respawned then
+                selectedModel  = respawned
+                waitingRespawn = false
+                farmLabel.Text = "Selectionne : " .. selectedName
+            else return end
+        end
+
+        local target = selectedModel.PrimaryPart or selectedModel:FindFirstChildWhichIsA("BasePart")
+        if not target then return end
+        local hum = selectedModel:FindFirstChildWhichIsA("Humanoid")
+        local hover = getHoverHeight()
+
+        skillTimer = skillTimer + dt
+        if skillTimer >= COMBO_DELAY then
+            skillTimer  = 0
+            comboIndex  = (comboIndex % #comboBuffers) + 1
+            isAttacking = true
+
+            root.CFrame = CFrame.new(target.Position + Vector3.new(0, 0.5, 0))
+                        * CFrame.Angles(math.rad(-90), 0, 0)
+
+            if skillRemote then
+                pcall(function()
+                    skillRemote:FireServer({ buffer = comboBuffers[comboIndex], blobs = {} })
+                end)
+            end
+            if comboIndex == #comboBuffers and clientRemote then
+                pcall(function() clientRemote:FireServer(8671, true) end)
+            end
+            if hum and hum.Health > 0 then hum.Health = 0 end
+
+            task.delay(0.05, function()
+                isAttacking = false
+                local char2 = LocalPlayer.Character
+                local root2 = char2 and char2:FindFirstChild("HumanoidRootPart")
+                if root2 and target and target.Parent then
+                    root2.CFrame = CFrame.new(target.Position + Vector3.new(0, hover, 0))
+                                 * CFrame.Angles(math.rad(-90), 0, 0)
+                end
+            end)
+        else
+            if not isAttacking then
+                root.CFrame = CFrame.new(target.Position + Vector3.new(0, hover, 0))
+                            * CFrame.Angles(math.rad(-90), 0, 0)
+            end
+        end
+    end)
+end
+
+toggleBtn.MouseButton1Click:Connect(function()
+    autoKillEnabled = not autoKillEnabled
+    if autoKillEnabled then
+        animateColor(toggleBtn, "BackgroundColor3", Theme.Accent)
+        toggleBtn.Text = "Auto Kill : ON"
+        startFarm()
+    else
+        animateColor(toggleBtn, "BackgroundColor3", Theme.Secondary)
+        toggleBtn.Text = "Auto Kill : OFF"
+        stopFarm()
+    end
+end)
+toggleBtn.MouseEnter:Connect(function()
+    animateColor(toggleBtn, "BackgroundColor3", autoKillEnabled and Theme.AccentHover or Theme.Input)
+end)
+toggleBtn.MouseLeave:Connect(function()
+    animateColor(toggleBtn, "BackgroundColor3", autoKillEnabled and Theme.Accent or Theme.Secondary)
+end)
+
+-- ══════════════════════════════════════════════════════════════
+--  CREATION ITEMS ENNEMIS
+-- ══════════════════════════════════════════════════════════════
+local function createListItem(displayName)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 34); row.BackgroundTransparency = 1; row.Parent = scrollFrame
+
+    local nameLabel = Instance.new("TextLabel")
+    nameLabel.Size = UDim2.new(1, -72, 1, 0); nameLabel.BackgroundColor3 = Theme.Secondary
+    nameLabel.BorderSizePixel = 0; nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+    nameLabel.Font = Enum.Font.GothamMedium; nameLabel.TextSize = 12; nameLabel.TextColor3 = Theme.TextMain
+    nameLabel.Text = displayName; nameLabel.TextTruncate = Enum.TextTruncate.AtEnd; nameLabel.Parent = row
+    Instance.new("UICorner", nameLabel).CornerRadius = UDim.new(0, 6)
+    local pad = Instance.new("UIPadding", nameLabel); pad.PaddingLeft = UDim.new(0, 10)
+
+    local tpBtn = Instance.new("TextButton")
+    tpBtn.Size = UDim2.new(0, 62, 1, 0); tpBtn.Position = UDim2.new(1, -62, 0, 0)
+    tpBtn.BackgroundColor3 = Theme.Accent; tpBtn.BorderSizePixel = 0
+    tpBtn.Text = "TP"; tpBtn.TextColor3 = Theme.TextMain; tpBtn.TextSize = 12
+    tpBtn.Font = Enum.Font.GothamBold; tpBtn.Parent = row
+    Instance.new("UICorner", tpBtn).CornerRadius = UDim.new(0, 6)
+
+    tpBtn.MouseButton1Click:Connect(function()
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local model = findFirstAliveByName(displayName)
+        if model then
+            local target = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
+            if root and target then root.CFrame = CFrame.new(target.Position + Vector3.new(0, getHoverHeight(), 0)) end
+        end
+    end)
+    tpBtn.MouseEnter:Connect(function() animateColor(tpBtn, "BackgroundColor3", Theme.AccentHover) end)
+    tpBtn.MouseLeave:Connect(function() animateColor(tpBtn, "BackgroundColor3", Theme.Accent) end)
+end
+
+local function createFarmItem(displayName, parentScroll, isBoss)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 32); row.BackgroundTransparency = 1; row.Parent = parentScroll
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 1, 0); btn.BackgroundColor3 = Theme.Secondary
+    btn.BorderSizePixel = 0; btn.TextXAlignment = Enum.TextXAlignment.Left
+    btn.Font = Enum.Font.GothamMedium; btn.TextSize = 12; btn.TextColor3 = Theme.TextMain
+    btn.Text = (isBoss and "  👑 " or "  ") .. displayName
+    btn.TextTruncate = Enum.TextTruncate.AtEnd; btn.Parent = row
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+    local accentColor = isBoss and Theme.Gold or Theme.AccentHover
+    btn.MouseButton1Click:Connect(function()
+        selectedName  = displayName
+        selectedModel = findFirstAliveByName(displayName)
+        farmLabel.Text = (isBoss and "👑 Boss : " or "Selectionne : ") .. displayName
+        if autoKillEnabled then startFarm() end
+    end)
+    btn.MouseEnter:Connect(function() animateColor(btn, "BackgroundColor3", accentColor) end)
+    btn.MouseLeave:Connect(function() animateColor(btn, "BackgroundColor3", Theme.Secondary) end)
+end
+
+bossModeBtn.MouseButton1Click:Connect(function()
+    isBossMode = not isBossMode
+    farmScroll.Visible = not isBossMode
+    bossScroll.Visible = isBossMode
+    if isBossMode then
+        animateColor(bossModeBtn, "BackgroundColor3", Theme.Gold)
+        bossModeBtn.Text = "💀 Liste : Bosses"
+    else
+        animateColor(bossModeBtn, "BackgroundColor3", Theme.Secondary)
+        bossModeBtn.Text = "📋 Liste : Ennemis"
+    end
+end)
+bossModeBtn.MouseEnter:Connect(function()
+    animateColor(bossModeBtn, "BackgroundColor3", isBossMode and Theme.GoldHover or Theme.Input)
+end)
+bossModeBtn.MouseLeave:Connect(function()
+    animateColor(bossModeBtn, "BackgroundColor3", isBossMode and Theme.Gold or Theme.Secondary)
+end)
+
+-- ══════════════════════════════════════════════════════════════
+--  CHARGEMENT ENNEMIS + BOSSES
+-- ══════════════════════════════════════════════════════════════
+local function loadEnemies()
+    for _, c in ipairs(scrollFrame:GetChildren()) do if c:IsA("Frame") then c:Destroy() end end
+    for _, c in ipairs(farmScroll:GetChildren())  do if c:IsA("Frame") then c:Destroy() end end
+    for _, c in ipairs(bossScroll:GetChildren())  do if c:IsA("Frame") then c:Destroy() end end
+
+    local enemies = workspace:FindFirstChild("Enemies")
+    if not enemies then counter.Text = "workspace.Enemies introuvable"; return end
+
+    local seenE, countE = {}, 0
+    for _, obj in ipairs(enemies:GetChildren()) do
+        if obj:IsA("Model") then
+            local name = getEnemyName(obj)
+            if name and not seenE[name] then
+                seenE[name] = true
+                createListItem(name)
+                createFarmItem(name, farmScroll, false)
+                countE = countE + 1
+            end
+        end
+    end
+    farmScroll.CanvasSize = UDim2.new(0, 0, 0, countE * 37)
+
+    local bossFolder = enemies:FindFirstChild("Bosses")
+    local seenB, countB = {}, 0
+    if bossFolder then
+        for _, obj in ipairs(bossFolder:GetChildren()) do
+            if obj:IsA("Model") then
+                local name = getEnemyName(obj)
+                if name and not seenB[name] then
+                    seenB[name] = true
+                    createFarmItem(name, bossScroll, true)
+                    countB = countB + 1
+                end
+            end
+        end
+    end
+    bossScroll.CanvasSize  = UDim2.new(0, 0, 0, countB * 37)
+    scrollFrame.CanvasSize = UDim2.new(0, 0, 0, countE * 40)
+
+    local bossInfo = countB > 0 and (" | " .. countB .. " boss(es)") or ""
+    counter.Text = countE .. " ennemi(s)" .. bossInfo
+end
+
+-- ══════════════════════════════════════════════════════════════
+--  GESTION DES TABS
+-- ══════════════════════════════════════════════════════════════
+local function setTab(tab)
+    listContainer.Visible   = (tab == "list")
+    farmContainer.Visible   = (tab == "farm")
+    sacContainer.Visible    = (tab == "sac")
+    skillsContainer.Visible = (tab == "skills")
+    local tabs = { list = tabList, farm = tabFarm, sac = tabSac, skills = tabSkills }
+    for k, btn in pairs(tabs) do
+        local active = (k == tab)
+        animateColor(btn, "BackgroundColor3", active and Theme.Accent or Theme.Secondary)
+        animateColor(btn, "TextColor3", active and Theme.TextMain or Theme.TextDim)
+    end
+end
+
+tabList.MouseButton1Click:Connect(function()   setTab("list") end)
+tabFarm.MouseButton1Click:Connect(function()   setTab("farm") end)
+tabSac.MouseButton1Click:Connect(function()    setTab("sac");    loadBackpack() end)
+tabSkills.MouseButton1Click:Connect(function() setTab("skills"); refreshSkillLabels() end)
+setTab("list")
+
+-- ── Bouton Rafraîchir ──────────────────────────────────────────
+local refreshBtn = Instance.new("TextButton")
+refreshBtn.Size = UDim2.new(1, -20, 0, 33)
+refreshBtn.Position = UDim2.new(0, 10, 1, -43)
+refreshBtn.BackgroundColor3 = Theme.Accent
+refreshBtn.BorderSizePixel = 0
+refreshBtn.Text = "Rafraichir la liste"
+refreshBtn.TextColor3 = Theme.TextMain
+refreshBtn.TextSize = 13
+refreshBtn.Font = Enum.Font.GothamBold
+refreshBtn.Parent = mainFrame
+Instance.new("UICorner", refreshBtn).CornerRadius = UDim.new(0, 6)
+refreshBtn.MouseEnter:Connect(function() animateColor(refreshBtn, "BackgroundColor3", Theme.AccentHover) end)
+refreshBtn.MouseLeave:Connect(function() animateColor(refreshBtn, "BackgroundColor3", Theme.Accent) end)
+refreshBtn.MouseButton1Click:Connect(function()
+    if sacContainer.Visible    then loadBackpack()
+    elseif skillsContainer.Visible then refreshSkillLabels()
+    else   loadEnemies() end
+end)
+
+-- ── Init ───────────────────────────────────────────────────────
+loadEnemies()
+loadBackpack()
